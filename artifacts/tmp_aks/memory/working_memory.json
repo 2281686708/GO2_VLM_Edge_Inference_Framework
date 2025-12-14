@@ -1,0 +1,205 @@
+[
+  {
+    "entry_id": "mem_0",
+    "sequence_id": 0,
+    "event_ref": "aks_1765624297337",
+    "summary": "STATUS: FOUND | The image shows an office with a fire extinguisher box and a cubicle with a chair.",
+    "tool_calls": [
+      "Python-Logic:stop",
+      "robot"
+    ],
+    "robot_action": "stop",
+    "priority": 0.3,
+    "created_at": "2025-12-13T11:11:49.527522",
+    "evidence_paths": [
+      "Compressed Token 1",
+      "Compressed Token 2"
+    ],
+    "analysis": null,
+    "metadata": {
+      "event_type": "aks_trigger",
+      "start_time": "2025-12-13T19:11:35.483172",
+      "end_time": "2025-12-13T19:11:37.337070",
+      "target_description": "find fire extinguisher, fire extinguisher, 灭火器, fire hydrant, 消防栓, fire alarm, 火警警报器",
+      "target_status": "matched",
+      "fps": "15.523845548561985",
+      "avg_latency_ms": "64.61966037750244",
+      "max_latency_ms": "178.178071975708",
+      "rtf": "0.03411085173995586",
+      "aks_score": "0.23345947265625",
+      "prompt": "find fire extinguisher, fire extinguisher, 灭火器, fire hydrant, 消防栓, fire alarm, 火警警报器",
+      "vlm_latency_ms": "12110.5",
+      "vlm_raw_response": "SUMMARY: The image shows an office with a fire ext",
+      "status": "TARGET FOUND"
+    }
+  },
+  {
+    "entry_id": "mem_1",
+    "sequence_id": 1,
+    "event_ref": "aks_1765624328950",
+    "summary": "STATUS: FOUND | The image shows an office with a computer desk and a red fire extinguisher on the floor.",
+    "tool_calls": [
+      "Python-Logic:stop",
+      "robot"
+    ],
+    "robot_action": "stop",
+    "priority": 0.3,
+    "created_at": "2025-12-13T11:12:20.954699",
+    "evidence_paths": [
+      "Compressed Token 1",
+      "Compressed Token 2"
+    ],
+    "analysis": null,
+    "metadata": {
+      "event_type": "aks_trigger",
+      "start_time": "2025-12-13T19:12:07.085880",
+      "end_time": "2025-12-13T19:12:08.950557",
+      "target_description": "find fire extinguisher, fire extinguisher, 灭火器, fire hydrant, 消防栓, fire alarm, 火警警报器",
+      "target_status": "matched",
+      "fps": "15.349878265197553",
+      "avg_latency_ms": "65.34934043884277",
+      "max_latency_ms": "178.178071975708",
+      "rtf": "0.014190990025320108",
+      "aks_score": "0.2265625",
+      "prompt": "find fire extinguisher, fire extinguisher, 灭火器, fire hydrant, 消防栓, fire alarm, 火警警报器",
+      "vlm_latency_ms": "11923.6",
+      "vlm_raw_response": "SUMMARY: The image shows an office with a computer",
+      "status": "TARGET FOUND"
+    }
+  },
+  {
+    "entry_id": "mem_2",
+    "sequence_id": 2,
+    "event_ref": "aks_1765624356997",
+    "summary": "STATUS: FOUND | The image shows a hallway with a fire extinguisher mounted on the wall.",
+    "tool_calls": [
+      "Python-Logic:stop",
+      "robot"
+    ],
+    "robot_action": "stop",
+    "priority": 0.3,
+    "created_at": "2025-12-13T11:12:47.600567",
+    "evidence_paths": [
+      "Compressed Token 1",
+      "Compressed Token 2"
+    ],
+    "analysis": null,
+    "metadata": {
+      "event_type": "aks_trigger",
+      "start_time": "2025-12-13T19:12:35.117811",
+      "end_time": "2025-12-13T19:12:36.997533",
+      "target_description": "find fire extinguisher, fire extinguisher, 灭火器, fire hydrant, 消防栓, fire alarm, 火警警报器",
+      "target_status": "matched",
+      "fps": "15.545485038462465",
+      "avg_latency_ms": "64.54755862553914",
+      "max_latency_ms": "178.178071975708",
+      "rtf": "0.009827838158052575",
+      "aks_score": "0.2220458984375",
+      "prompt": "find fire extinguisher, fire extinguisher, 灭火器, fire hydrant, 消防栓, fire alarm, 火警警报器",
+      "vlm_latency_ms": "10540.6",
+      "vlm_raw_response": "SUMMARY: The image shows a hallway with a fire ext",
+      "status": "TARGET FOUND"
+    }
+  },
+  {
+    "entry_id": "mem_3",
+    "sequence_id": 3,
+    "event_ref": "aks_1765624408652",
+    "summary": "The image shows a hallway with white walls and a yellow partition. There is no fire extinguisher visible.",
+    "tool_calls": [
+      "Python-Logic:scan",
+      "robot"
+    ],
+    "robot_action": "scan",
+    "priority": 0.3,
+    "created_at": "2025-12-13T11:13:40.139774",
+    "evidence_paths": [
+      "Compressed Token 1",
+      "Compressed Token 2"
+    ],
+    "analysis": null,
+    "metadata": {
+      "event_type": "aks_trigger",
+      "start_time": "2025-12-13T19:13:26.183467",
+      "end_time": "2025-12-13T19:13:28.652438",
+      "target_description": "find fire extinguisher, fire extinguisher, 灭火器, fire hydrant, 消防栓, fire alarm, 火警警报器",
+      "target_status": "matched",
+      "fps": "15.726592518627863",
+      "avg_latency_ms": "63.81827134352464",
+      "max_latency_ms": "178.178071975708",
+      "rtf": "0.006348889841277443",
+      "aks_score": "0.22430419921875",
+      "prompt": "find fire extinguisher, fire extinguisher, 灭火器, fire hydrant, 消防栓, fire alarm, 火警警报器",
+      "vlm_latency_ms": "11426.7",
+      "vlm_raw_response": "SUMMARY: The image shows a hallway with white wall",
+      "status": "CHECKING"
+    }
+  },
+  {
+    "entry_id": "mem_4",
+    "sequence_id": 4,
+    "event_ref": "aks_1765624418661",
+    "summary": "STATUS: FOUND | The image shows a hallway with a fire extinguisher mounted on the wall.",
+    "tool_calls": [
+      "Python-Logic:stop",
+      "robot"
+    ],
+    "robot_action": "stop",
+    "priority": 0.3,
+    "created_at": "2025-12-13T11:13:50.319681",
+    "evidence_paths": [
+      "Compressed Token 1",
+      "Compressed Token 2"
+    ],
+    "analysis": null,
+    "metadata": {
+      "event_type": "aks_trigger",
+      "start_time": "2025-12-13T19:13:34.452754",
+      "end_time": "2025-12-13T19:13:38.661909",
+      "target_description": "find fire extinguisher, fire extinguisher, 灭火器, fire hydrant, 消防栓, fire alarm, 火警警报器",
+      "target_status": "matched",
+      "fps": "15.326309327527179",
+      "avg_latency_ms": "65.47261987413678",
+      "max_latency_ms": "178.178071975708",
+      "rtf": "0.006514980970999554",
+      "aks_score": "0.22265625",
+      "prompt": "find fire extinguisher, fire extinguisher, 灭火器, fire hydrant, 消防栓, fire alarm, 火警警报器",
+      "vlm_latency_ms": "10178.1",
+      "vlm_raw_response": "SUMMARY: The image shows a hallway with a fire ext",
+      "status": "TARGET FOUND"
+    }
+  },
+  {
+    "entry_id": "mem_5",
+    "sequence_id": 5,
+    "event_ref": "aks_1765624420146",
+    "summary": "STATUS: FOUND | The image shows a fire extinguisher cabinet with a green exit sign on the right side.",
+    "tool_calls": [
+      "Python-Logic:turn_right",
+      "robot"
+    ],
+    "robot_action": "turn_right",
+    "priority": 0.3,
+    "created_at": "2025-12-13T11:14:01.342500",
+    "evidence_paths": [
+      "Compressed Token 1",
+      "Compressed Token 2"
+    ],
+    "analysis": null,
+    "metadata": {
+      "event_type": "aks_trigger",
+      "start_time": "2025-12-13T19:13:40.146857",
+      "end_time": "2025-12-13T19:13:44.174870",
+      "target_description": "find fire extinguisher, fire extinguisher, 灭火器, fire hydrant, 消防栓, fire alarm, 火警警报器",
+      "target_status": "matched",
+      "fps": "15.392216179029006",
+      "avg_latency_ms": "65.19160270690918",
+      "max_latency_ms": "178.178071975708",
+      "rtf": "0.0066874992492278835",
+      "aks_score": "0.2513427734375",
+      "prompt": "find fire extinguisher, fire extinguisher, 灭火器, fire hydrant, 消防栓, fire alarm, 火警警报器",
+      "vlm_latency_ms": "11020.5",
+      "vlm_raw_response": "SUMMARY: The image shows a fire extinguisher cabin"
+    }
+  }
+]

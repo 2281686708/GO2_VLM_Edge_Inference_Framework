@@ -1,0 +1,1818 @@
+ (cd "$(git rev-parse --show-toplevel)" && git apply --3way <<'EOF' 
+diff --git a/PROJECT_PLAN.md b/PROJECT_PLAN.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..7378bd0c1ba7eb037295d5b0ca18f6410e1d30c2
+--- /dev/null
++++ b/PROJECT_PLAN.md
+@@ -0,0 +1,99 @@
++# GO2 多模态 Agent 项目实施方案
++
++## 1. 目标概述
++- Jetson 端侧实时解析 Unitree Go2 机器狗的视频流，实现“感知→决策→机器人动作”的闭环，并在 0.5–2s 内完成一次感知-决策循环。
++- 同时构建长程记忆系统，对多小时任务进行结构化整理，支持任务复盘、问答和报告生成。
++- 打通在线短期记忆与离线长期记忆接口，既能在实时环节引用历史事实，又能离线高质量生成报告。
++
++## 2. 总体架构与关键调整
++1. **三段式流水线保持不变**：视频预处理 → 实时内容理解 → 长程内容理解。
++2. **对原方案的补充/修正**：
++   - Jetson 端采用 **GStreamer + DeepStream** 作为默认实现，兼容纯 Python OpenCV 备用路径，保证在 Jetson Xavier / Orin 上的硬件加速效果。
++   - 短期记忆新增 **事件优先队列**，对“目标丢失/高风险事件”设置更高保留权重，以防止仅凭时间窗丢失关键信息。
++   - 长程记忆的知识图谱层采用 **Neo4j + openCypher** 或 `networkx` 轻量模式，视部署环境选择。原方案只描述了知识图谱，需要明确落地技术栈。
++   - 多 Agent 框架基于 **LangGraph** 或 **AutoGen** 封装，以 FSM 控制 Agent 交互，避免失控循环；所有 Agent 共享统一的 `MemoryService` 客户端。
++
++## 3. 模块划分与接口
++```
++GO2_VLM/
++├── perception/            # 视频前端（实时/离线）
++│   ├── video_frontend_rt.py
++│   ├── token_compressor.py
++│   └── event_recorder.py
++├── agent/
++│   ├── mllm_service/      # Qwen2.5-VL 推理服务
++│   ├── tools/             # 检测、识别、增强、检索、机器人指令
++│   └── realtime_agent.py  # ReAct + 工作记忆
++├── memory/
++│   ├── schemas.py         # 事件/记忆数据结构
++│   ├── vector_store.py    # Milvus/Faiss/PGVector
++│   ├── graph_store.py     # Neo4j / networkx 接口
++│   └── memory_service.py  # 统一检索/写入 API
++├── robot/
++│   ├── go2_client.py      # send_cmd 封装
++│   └── simulator.py       # 无真机时模拟
++└── ui_report/
++    ├── report_agent.py
++    └── dashboard/         # 可选 Web UI
++```
++
++### 3.1 数据结构核心字段
++- `EventClip`：`clip_id`, `t_start`, `t_end`, `tracks`, `keyframes`, `compressed_tokens_path`, `event_type`。
++- `WorkingMemoryEntry`：`event_ref`, `ml_response`, `tool_calls`, `robot_action`, `priority`。
++- `LongTermMemory`：`entity_id`, `entity_type`, `attributes`, `relations`, `vector_embedding`, `evidence_refs`。
++
++## 4. 阶段性里程碑
++
++### V0（第 1 周）—— 单图 MLLM & 架构骨架
++- [ ] 搭建仓库结构与基础脚手架，输出 `README`/接口说明。
++- [ ] Jetson 上部署 Qwen2.5-VL 3B（AWQ/INT4 量化），提供 gRPC 接口。
++- [ ] `run_qwen_vl_jetson.py` 支持命令行图片 + Prompt 测试。
++- [ ] 设计 `schemas.py`，固化事件/记忆数据类，为后续模块统一格式。
++
++### V1（第 2 周）—— 视频预处理 & Token 压缩
++- [ ] `video_frontend_rt.py`：GStreamer 解码 + 光流门控 + YOLO-nano + ByteTrack。
++- [ ] `token_compressor.py`：ROI 裁剪、下采样、Montage；输出 `CompressedFrame`。
++- [ ] `event_recorder.py`：将 Event Clip + JSON 元数据写入磁盘，提供 CLI 回放。
++- [ ] 撰写性能基准：CPU/GPU 占用、延迟、带宽指标。
++
++### V2（第 3–4 周）—— 实时 Agent & 机器人闭环
++- [ ] `mllm_service` 引入工具选择逻辑，支持 ReAct。
++- [ ] `tools/`：包装检测/识别/检索/robot 指令，均异步化避免阻塞。
++- [ ] `realtime_agent.py`：结合工作记忆（环形缓冲 + 优先队列）与工具调用，输出机器人动作。
++- [ ] `go2_client.py`：整合 Unitree SDK，提供速度/姿态命令；无设备时用 `simulator.py`。
++- [ ] 端到端回路在 2s 内完成：视频→决策→动作。
++
++### V3（第 5–6 周）—— 长程记忆 & 多 Agent
++- [ ] `memory/vector_store.py`：优先 PGVector（轻量），可切换 Milvus。
++- [ ] `graph_store.py`：封装实体/关系 upsert，支持 `query_neighbors`。
++- [ ] `memory_service.py`：对外暴露 `memory_upsert`, `retrieve_by_text`, `retrieve_by_time`。
++- [ ] `ingest_agent.py`：把 Event + 工作记忆写入向量库/知识图谱。
++- [ ] `memory_agent.py`：周期性聚合，做冲突消解/权重衰减。
++- [ ] `report_agent.py`：支持“任务总结 + 问答”模板，引用相关事件并生成报告。
++
++### V4（第 7 周+）—— 端到端优化 & UI
++- [ ] 将实时/离线链路串联，支持多任务长时间运行。
++- [ ] 优化 Token 压缩策略（自适应 ROI 颗粒度、按目标类型动态调参）。
++- [ ] 构建简单 Dashboard：展示实时事件、机器人状态、记忆检索结果。
++- [ ] 端侧稳定性/容错测试（丢包、摄像头中断、模型异常恢复）。
++
++## 5. 测试与验收策略
++1. **单元测试**：`pytest` 覆盖数据结构、工具接口、记忆存储。
++2. **集成测试**：在仿真环境回放录播视频，验证感知-决策闭环逻辑。
++3. **性能回归**：每周记录 Jetson 上的推理延迟、内存/显存、帧率。
++4. **任务验收**：以“寻找红色瓶子”示例任务，验证短期记忆与长程问答正确性。
++
++## 6. 风险与应对
++| 风险 | 影响 | 缓解措施 |
++| --- | --- | --- |
++| Jetson 端显存不足 | MLLM 无法常驻 | 采用 3B 量化模型 + 分离推理服务，可选云端 fallback |
++| 视频前端性能不达标 | 无法保证实时性 | GStreamer + TensorRT 加速，必要时降低分辨率/帧率 |
++| 长程记忆数据爆炸 | 检索慢/存储成本高 | 定期压缩与分层记忆：热点事件高保留，普通事件写入冷存储 |
++| 机器人 SDK 变更 | 控制接口不稳定 | 封装 `go2_client` 适配层，提供模拟器保障开发 |
++| 多 Agent 失控/幻觉 | 决策错误 | 引入 FSM + 工具调用白名单 + 记忆引用验证 |
++
++## 7. 交付物清单
++- `PROJECT_PLAN.md`（本文档）
++- 周迭代文档：性能报表、测试报告、问题单。
++- 代码仓库：包含感知、Agent、记忆、机器人、UI 各子模块及脚本。
++- Demo：端到端视频，展示实时操作与离线报告示例。
+diff --git a/README.md b/README.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..82ba902f7720e7e5e551add2872b24caea38f63b
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,73 @@
++# GO2 多模态 Agent 原型
++
++该仓库按照 `PROJECT_PLAN.md` 构建了一个可运行的最小可行版本，覆盖了感知、实时 Agent、记忆服务、机器人控制封装以及离线报告生成。
++
++## 目录结构
++- `perception/`：视频前端、关键帧提取与 Token 压缩。
++- `agent/`：Qwen2.5-VL 推理服务封装（真实 + 模拟）、工具集合、实时 ReAct Agent。
++- `memory/`：统一的数据结构、向量库、知识图谱、记忆服务。
++- `robot/`：Go2 指令封装与模拟器。
++- `ui_report/`：离线报告 Agent。
++- `run_pipeline.py`：端到端示例脚本。
++
++## 快速开始
++```bash
++pip install -r requirements.txt  # 感知/Agent/记忆运行所需的轻量依赖
++python run_pipeline.py --source <video_file> --output artifacts --max-events 1
++```
++脚本会：
++1. 运行实时视频前端，基于运动变化切分事件。
++2. 对关键帧进行 ROI Token 压缩，交给模拟 MLLM 推理。
++3. ReAct Agent 结合工作记忆与工具调用，生成机器人动作，并写入 `MemoryService`。
++4. `ReportAgent` 输出 `mission_report.md`，展示任务过程。
++
++如无真实视频，可使用任何本地 mp4/avi 文件，或通过 `--source 0` 打开摄像头。
++
++## 本地 Qwen2.5-VL-3B 推理
++
++仓库内置 `QwenVLService`，严格按照官方示例依赖（`torch`、`transformers`、`modelscope`、`qwen-vl-utils`）来加载 [Qwen/Qwen2.5-VL-3B-Instruct] 模型。准备任意测试图片 `test_image.jpg` 后，可直接运行：
++
++```bash
++pip install -r requirements-qwen.txt  # 安装 torch / transformers / modelscope / qwen-vl-utils
++python scripts/run_qwen_vl_demo.py test_image.jpg --prompt "你看到了什么" \
++    --model-repo Qwen/Qwen2.5-VL-3B-Instruct
++```
++
++如果你已经按上述命令安装 Qwen 依赖，则 `RealtimeAgent` 也可以通过注入 `QwenVLService`
++获取真实推理结果；未安装时默认启用 `MockMLLM`，依然可以跑通端到端流程。
++
++默认会用 ModelScope 下载模型；若已手动下载，可传入本地路径并加 `--no-download`。
++
++其他模块（如 `RealtimeAgent`）可通过注入 `QwenVLService` 实例来获得真实的端侧多模态推理结果。
++
++## 测试
++当前提供基础单元测试，可运行：
++```bash
++pytest
++```
++
++## 如何提交到 GitHub 仓库
++如果你在本地完成了开发并希望推送到自己的 GitHub 仓库，可按以下步骤操作：
++
++1. **初始化/关联远程仓库**
++   ```bash
++   git init                             # 若本地尚未初始化
++   git remote add origin <YOUR_GIT_URL> # 例如 git@github.com:user/go2_vlm.git
++   ```
++
++2. **检查并提交本地修改**
++   ```bash
++   git status           # 查看变更
++   git add <files>      # 或者 git add .
++   git commit -m "feat: xxx"
++   ```
++
++3. **推送到 GitHub**
++   ```bash
++   git push -u origin main   # 首次推送到 main，之后可直接 `git push`
++   ```
++
++4. **创建 PR（可选）**
++   - 在 GitHub 仓库页面创建新分支或拉取请求，供团队评审。
++
++若需要将本地更改同步到已有仓库，先执行 `git fetch origin` 并 `git pull --rebase origin main`，确保历史记录干净后再推送。
+diff --git a/agent/__init__.py b/agent/__init__.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/agent/__pycache__/__init__.cpython-311.pyc b/agent/__pycache__/__init__.cpython-311.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a8a3357fad3c6d19ee8970d2a2bcbba7477a28a
+GIT binary patch
+literal 145
+zcmZ3^%ge<81Ul;_GePuY5CH>>P{wCAAY(d13PUi1CZpd<h9V{)|1(JPmx_LQeo=OD
+zL1J>MzPrCse3*}~eqwrRUWtBud}dx|NqoFsLFF$Fo80`A(wtPgB37U#kg>)5K;i>4
+PBO~Jn1{hJq3={(Z;Jh9_
+
+literal 0
+HcmV?d00001
+
+diff --git a/agent/__pycache__/realtime_agent.cpython-311.pyc b/agent/__pycache__/realtime_agent.cpython-311.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..3aeb6ee7944c1fd612f45c0d66dd5507a0988310
+GIT binary patch
+literal 4785
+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
+S0$^1e!B0s0`7Hy?-2My1c8i1n
+
+literal 0
+HcmV?d00001
+
+diff --git a/agent/mllm_service/__pycache__/service.cpython-311.pyc b/agent/mllm_service/__pycache__/service.cpython-311.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..02824da7af95d7ed44616a4d157afaa58d505c1f
+GIT binary patch
+literal 2420
+zcmZ`*O>7fK6rNqL*MIpTv`GmKXrR!_DYheM52bD@6)F@+0u?k8n?|e6&Nyt?A2Yil
+z#BwAba>xNysH&8<P^pz#3PP%S?6JpIy*LsFYt;i%FXa{#PC50xU2I|jv*T~xyqTSu
+z_rCXL{Y!6emO%OE*I{crLCC+@X_sUyNZVh6ut6Bn2$Ps>OOC9`63PiX;V7CC$%>tH
+zR85WKq@8loTH48I87He{CBhY%oFPnIBP?}SCgcJ9;&K<72kj2ga?!jr%*%Ao(|TBj
+zr50qZmt`-Ke6DtC(ptC@EOSJ<ER1TE3+h|Wl5GT*yFd;4*)n$vez0P53fjPOJZ9K*
+za&n6LTwJ$IUVMxj=cO=bxULt#d!Fk<H^Yp;Fm1!fj&i{WuH+M;a@sP3Fg+1)Va(e+
+zR3<GyFgqs)0sMzW+CB-mK{(MQ@R|HMcuGq!nJX+&h7qP{NtT438ue0|%F@uwM7_wi
+zFgN8fZlChpinUPNdkyS3UVOiB-7cJ%FIaByUYPI$5oW<4ZtJe$@W(_VBuu~<XpI|s
+z;9cdezwq6+SpNDrOjc~q2*O;z9dMHoED1iHPlahcdRy1StggdqOEw3&N7t_{88)t~
+z>!Jsa9QNz_E*F8eAGBfs;6B*~Bs*iJWlvo7tA@!-XU-qjXC|jg#sYVPl4IMB{><a0
+zw&$xW0s}9C3<&<G0F7PGqoL8p*`_iY*G*-#H8hNh;ka%p!>!?w#<`|464%YPAl_)N
+z`*L!Q!0>Z&B5L|rKTEA8HHGbAy=zF13?ViUrl&mf>J$V_?UM<Y+7@4;UWIyYfpH9<
+zD8P<U!NHxbPZ@{Ma4Z+X!ZJZ?_@0Y_7zpr*Uz`qAGa__n?=E&}olbi$57l^;P{E$r
+z$qqOx$`D!7_E>cAx>W5Afb4eZ&YwEbJ7bJoB=@E1yc~P_O?V?Ohl<bbiolMKD^n`=
+zL4%P1Cl7SJHqbV@*jBxUlZOBrq%}0s94h>r`?2?@-gV_>ZXKS;;h|a;o>L7(4p&nx
+z2e|il`r6qti%B%M(}y`U3$c5Q0?e7uG6r5DM1@~uXB`B%ZKNNdeX%fkjnw7Sq}%Sh
+zVD*EJ<yE+uRufFAlf{m1vE$R*geB_<K(#L2Cf}>83QMgf>q<Sz(sz*fOzoo!KnHgj
+z4LoYN{xaMw*DW7%f?iwVKrdVqbbf_$^NNQI$EH)DH{dsdVog3q&CbSP0&aZ*Da6=2
+z2dTP2>SQjrD%GXMj)gO1Lz2kN9;8iBP~+W$IS8c5#j#MSf(v(Zwv#DCe(@VsF<v{=
+zA<c3tTolW;XBxIYUhGUkmVMm+KX@9Xd9V!i-lcDXJ1eog8zV|<Y1b=6MD9qlwcH#%
+zKabhV8LefD^g=}UNm?6)jqH;c{ANH4<MdhAH-$CNI||{=djVLY#_j}bY{SJ{brC!m
+zg=2Kl<W+G9&M4kOz|)4==mfgp6<-ulTLSPgSZGw@@J&W$*ZR8MfHCWT0ni|i28TB;
+ze|0%F^0ygiHxHH{0uGiR4wjpPXaC5qXIld^w=R7>`*85x=D-Zp-?MT1XC-de)mHz9
+z>q=`sy?3P9U&5L$#rF+`UGhq7$Oy>d0K!4ks<Abg7?DZhXlMNGcziD^Fw4a20AWhk
+znP<W!dl*&65zvx&Bji!+Z^IrC{4)TJ&eKvRo66*tA|;Dk<RzdclVe-t6%g-%%TMR~
+z1jH;5pzD<-{9wR=Fki!5=j+IQp`a#(p=n$50{=0DYOqp;tPseNNFk&VqU#=4M*ARS
+zV7YFqcGBhe6ErS9fN7XO{@(yw2}zP#WTHtXTI6uEyFMa^n%%WU_BFd}i@ei(b=^{l
+zoZFHU(t$1VB0NFeQ-mi8n71|@&+N%b;KUc<3F@9c9~dD$L$_9&*`tjVK9PI>2g#&p
+Av;Y7A
+
+literal 0
+HcmV?d00001
+
+diff --git a/agent/mllm_service/service.py b/agent/mllm_service/service.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..542d47c5d9ebe74ee4066e93cd2839af7428e639
+--- /dev/null
++++ b/agent/mllm_service/service.py
+@@ -0,0 +1,134 @@
++"""Wrappers around the real (and mock) Qwen2.5-VL model deployments."""
++from __future__ import annotations
++
++from dataclasses import dataclass
++from pathlib import Path
++from typing import Dict, Iterable, List, Sequence
++
++try:  # Optional heavy dependency; mocked in most unit tests.
++    import torch
++except Exception:  # pragma: no cover - handled dynamically when Qwen is requested
++    torch = None  # type: ignore
++
++# Optional heavy deps are imported lazily to avoid impacting unit tests.
++try:  # pragma: no cover - import guarded for lightweight environments
++    from modelscope import snapshot_download
++    from qwen_vl_utils import process_vision_info
++    from transformers import AutoProcessor, Qwen2_5_VLForConditionalGeneration
++
++    _TRANSFORMERS_AVAILABLE = True
++except Exception:  # pragma: no cover - unit tests mock this branch
++    snapshot_download = None  # type: ignore
++    process_vision_info = None  # type: ignore
++    AutoProcessor = None  # type: ignore
++    Qwen2_5_VLForConditionalGeneration = None  # type: ignore
++    _TRANSFORMERS_AVAILABLE = False
++
++
++@dataclass
++class ModelConfig:
++    model_name: str = "qwen2.5-vl-3b-int4"
++    max_tokens: int = 256
++    temperature: float = 0.2
++
++
++class MockMLLM:
++    """In lieu of on-device Qwen, returns deterministic reasoning traces."""
++
++    def __init__(self, config: ModelConfig | None = None) -> None:
++        self.config = config or ModelConfig()
++
++    def infer(self, prompt: str, images: Iterable[Path]) -> Dict[str, str]:
++        """Pretend to answer visual questions by echoing prompt context."""
++        image_refs = ", ".join(path.name for path in images) or "no-image"
++        answer = f"[{self.config.model_name}] Observed {image_refs}. Prompt: {prompt}"
++        plan = "call:detect -> call:describe -> call:robot"
++        return {"answer": answer, "plan": plan}
++
++
++class QwenVLService:
++    """Thin wrapper around the actual Qwen2.5-VL 3B Instruct checkpoint."""
++
++    def __init__(
++        self,
++        model_repo: str = "Qwen/Qwen2.5-VL-3B-Instruct",
++        download_with_modelscope: bool = True,
++        max_tokens: int = 128,
++    ) -> None:
++        if torch is None:
++            raise ImportError(
++                "torch is required for QwenVLService. Install the Qwen extras via "
++                "pip install -r requirements-qwen.txt or pip install torch."
++            )
++        if not _TRANSFORMERS_AVAILABLE:
++            raise ImportError(
++                "transformers/qwen_vl_utils/modelscope are required for QwenVLService."
++            )
++        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
++        model_path = self._resolve_model_path(model_repo, download_with_modelscope)
++        dtype = torch.bfloat16 if self.device.type == "cuda" else torch.float32
++        model_kwargs = {"torch_dtype": dtype}
++        if self.device.type == "cuda":
++            model_kwargs["device_map"] = "auto"
++            model_kwargs["attn_implementation"] = "flash_attention_2"
++        self.model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
++            model_path, **model_kwargs
++        )
++        self.processor = AutoProcessor.from_pretrained(model_path)
++        self.max_tokens = max_tokens
++
++    def infer(self, prompt: str, images: Sequence[Path]) -> Dict[str, str]:
++        messages = [
++            {
++                "role": "user",
++                "content": self._build_message_content(prompt, images),
++            }
++        ]
++        text = self.processor.apply_chat_template(
++            messages, tokenize=False, add_generation_prompt=True
++        )
++        image_inputs, video_inputs = process_vision_info(messages)
++        inputs = self.processor(
++            text=[text],
++            images=image_inputs,
++            videos=video_inputs,
++            padding=True,
++            return_tensors="pt",
++        )
++        inputs = {k: v.to(self.device) for k, v in inputs.items()}
++        with torch.inference_mode():
++            output_ids = self.model.generate(
++                **inputs,
++                max_new_tokens=self.max_tokens,
++                temperature=0.2,
++            )
++        trimmed = [
++            out_ids[len(in_ids) :] for in_ids, out_ids in zip(inputs["input_ids"], output_ids)
++        ]
++        answer = self.processor.batch_decode(
++            trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False
++        )[0]
++        plan = "call:detect -> call:robot"
++        return {"answer": answer.strip(), "plan": plan}
++
++    def _resolve_model_path(self, repo: str, allow_download: bool) -> str:
++        repo_path = Path(repo)
++        if repo_path.exists():
++            return str(repo_path)
++        if not allow_download:
++            raise FileNotFoundError(
++                f"Model path {repo} not found and download disabled for QwenVLService."
++            )
++        if snapshot_download is None:  # pragma: no cover - defensive
++            raise ImportError("modelscope is required to download Qwen checkpoints")
++        return snapshot_download(repo)
++
++    def _build_message_content(self, prompt: str, images: Sequence[Path]) -> List[Dict[str, str]]:
++        content: List[Dict[str, str]] = []
++        for path in images:
++            content.append({"type": "image", "image": str(path)})
++        content.append({"type": "text", "text": prompt})
++        return content
++
++
++__all__ = ["MockMLLM", "ModelConfig", "QwenVLService"]
+diff --git a/agent/realtime_agent.py b/agent/realtime_agent.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..30379ecca84f5bc23f47651d4d197e0e071c8832
+--- /dev/null
++++ b/agent/realtime_agent.py
+@@ -0,0 +1,67 @@
++"""ReAct-style agent that ties the perception layer to the robot."""
++from __future__ import annotations
++
++import itertools
++from collections import deque
++from datetime import datetime
++from typing import Deque, Dict, Iterable, List, Optional
++
++from agent.mllm_service.service import MockMLLM
++from agent.tools.detection import DetectionTool
++from agent.tools.retrieval import RetrievalTool
++from agent.tools.robot import RobotTool
++from memory.memory_service import MemoryService
++from memory.schemas import EventClip, WorkingMemoryEntry
++from robot.go2_client import Go2Client
++
++
++class RealtimeAgent:
++    def __init__(self, memory_service: MemoryService, model_service: Optional[MockMLLM] = None) -> None:
++        self.memory = memory_service
++        self.model = model_service or MockMLLM()
++        self.detection = DetectionTool()
++        self.robot = RobotTool(Go2Client())
++        self.retrieval = RetrievalTool(memory_service)
++        self.working_buffer: Deque[WorkingMemoryEntry] = deque(maxlen=32)
++        self.priority_buffer: List[WorkingMemoryEntry] = []
++        self._counter = itertools.count()
++
++    def handle_event(self, event: EventClip) -> Dict[str, str]:
++        prompt = f"Summarize event {event.clip_id} with {len(event.tracks)} detections."
++        response = self.model.infer(prompt, [cf.montage_path for cf in event.compressed_tokens])
++        summary = response["answer"]
++        action = self._select_action(summary)
++        self.robot(action)
++        entry = WorkingMemoryEntry(
++            entry_id=f"mem_{next(self._counter)}",
++            event_ref=event.clip_id,
++            summary=summary,
++            tool_calls=[response["plan"], "robot"],
++            robot_action=action,
++            priority=self._priority(summary),
++        )
++        self.memory.append_working_memory(entry)
++        self.working_buffer.append(entry)
++        if entry.priority > 0.5:
++            self.priority_buffer.append(entry)
++        return {"summary": summary, "action": action}
++
++    def answer_query(self, question: str) -> str:
++        context = self.retrieval(question)
++        joined = " | ".join(context)
++        return f"Q:{question}\nContext:{joined}" if joined else f"Q:{question}\nNo context"
++
++    def _select_action(self, summary: str) -> str:
++        summary_lower = summary.lower()
++        if "left" in summary_lower:
++            return "left"
++        if "right" in summary_lower:
++            return "right"
++        if "forward" in summary_lower:
++            return "forward"
++        return "stop"
++
++    def _priority(self, summary: str) -> float:
++        if "warning" in summary.lower():
++            return 1.0
++        return 0.3
+diff --git a/agent/tools/__pycache__/detection.cpython-311.pyc b/agent/tools/__pycache__/detection.cpython-311.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..72fa4c5080331587ec5f76b143d60faf7340590a
+GIT binary patch
+literal 2397
+zcmb_d&2Q936rWk!yWa232L!5?<^!dy5LppET9p=>21tcMqC$$Ah1POxXXD_t)3KA?
+zL|$oCao9>6asUykw#uPRK|yMzUO4to@Jf4FjT8x~CvIEOL&T|Xc9SKJXnX0i=XvJM
+zoA-Y6=FRiZ@puFQjs0?1w|Ip9V1r$PF(drK1pWZ2D2r6A1`M1JWCNJ>IfKjdSstS>
+z8}Wva70mbm(t<}35kP~_3e(8s3#iCVqXGsU!3gEWtcXznjUhF72dSZr079G4T9gf|
+z{B@KTSI&*=xjCnxG2W|cj;1)eW%fFjW%L$wXRg;;U;^3bom|k&(Ho!xUsW@e<)P=y
+zRvOc&Y?_uMGd&xI{J3sA6VMT-h^*W;G)LL-+WhQbz%Tk?_yB1ri($_J6=yj$qVjiO
+zr)pFc;VY<Nz!;<Pi@Ug{02U3lVA3GboJC?%e!?;}1@G~}`Wy>su<1fYU<OY-W>|S!
+zGiGh3(EIXureKlV_JXWvnX$=X>BjigjGWU<C&RXHXWHQyT3Du{B<ZH^NYctdADp3G
+zc?a0EL%_<YF2*YS3+N&m(eq$ZT9BPN%GnNinPAbmxf_`;l=hK;b{JX{_Y6oMActAl
+zp>nqaGrI&w9LPapJmEJ$y4jw|;p@oR6N&k@br)}de6u}Q3b=uC(qVXaXurnS*k@@c
+zO%ZYfdvVPRyX*Z4R^oiC*+DeP<@`8qf!z{c5}*ZLZoZA@79cN$N}|KUx<gLaZVw?<
+za1Oj0xgl5d`(FWEeot!9uTcu`we1Gg(BZa0H@pHDcK@X*MfR-_|8qsuhjPCU@V6g#
+zDYkEg-v?W<?<$w#zRU=_5jX0_-1sb?!>*u4R-&+z=#$t6M0&G*iY!yo@d+x<%7!rm
+z*EG!&mMl&7oK-7w5LgZxP~$?HqoTvEv!tt3n6ZkQO(TkB&g!fdXt{46GJ1TWxvFJ^
+z<r)po5LQ|=+i974W_?7%b09L97@YQi7CFQi3nmo|c}6qRQOYSx!-ORl4eEKK$tvx*
+ztQ*>d<y^KFP4yBX7NMfD<cwMd^b(_!<CE8<kH@YJk6jy?rs2G9UX_dEmO=%4PF~O`
+zmzRr_(@h6@x|vRpICIL<iwd(u&TEv<5qX(niH1N`T9S=c#{e66j^Y9o4}C?Wf#OLT
+zScX;{hVQVQ0294FB22_8h62HTUBzh0yFtqyf-sfQRy0vLx7GdT`ux))-g}>TpMCCi
+zPglFAYu(dcSJsPVw^CjAB5UtgQ-ihCU`41$Q<V?5ItSLTR68@Z&Wsn!Y$ZGIx@(ty
+zI#nAuQ%#<&CC^s)t-hl_zV*nd_MNWvovw;UD!B6Q>d0!Lp6t52@(mBeld$amsa5BD
+zWxa3x(}((ZdbQ`BYS*z^*Re<a)#Qm<@&uTPr&fE`I_|x(rdB)p*GH=H!CHK<68PWb
+zsYC0>e<e?cpOW8)y|b6SGh^P=P47#kI;D8Gm%LP=nkv*%1ut3j#3D&S+$Pci!pbFK
+zsS0Vt&XII7)|9eJkq)vWFyUk+iAE$TZ>ft0>&GPNt3}z^nc>-&B-zr_jKvsZE}ExE
+zSVd|wcBb|iuyXsUN4v@w8$1@`4diFRgs_Yo=-+tD2Q#0J(2yjlmeRsGy9mEEz)4tH
+zr$J|VK{s=R-CS~nNy3+kiq`xq(?nj&TV#32R_3(4Y&Y*q3$cF}FU1d9yFX9Pg9&ys
+z?cabkIE--}jd*CJj`}_S`waDX{<pz%I9cZt<twdcyB<ox&T;Y;t49*$QT8y?$?fg!
+pMiAkn9vayDHiF%lh3EDB&!+sZf0(t|&Q|#Y=zi#J?g#uf_cv#yK7arK
+
+literal 0
+HcmV?d00001
+
+diff --git a/agent/tools/__pycache__/retrieval.cpython-311.pyc b/agent/tools/__pycache__/retrieval.cpython-311.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..92ebfb55632e66125d7864227cee6be654176126
+GIT binary patch
+literal 1457
+zcmZ`(&1)M+6o0c?tz_A<Q?*GyX_r8uTc=XngG<3U1VYk6qC#AHPzl3!XY6dfAIi*b
+zQW*t&@F9mDS}3^3oKi|k>7UR)K`DlcJp~GdKo2VJ$)~<ID?3r0jz_<F@6En9zxU>i
+ze`q!vfaA}fUk?9b0Dq8jH0)Af2OpuZ2LgH^n6M%iTRn@BT!|{N-Ls8sN7dNrISeeg
+z45GRV!ntn&JiuQ$dNom72d}>U;m1iP)rKEP?cNTv8*X+(y0MH?HE^|5x57ZW8>w=G
+z6u<i_%l*iW(sV2Dw;xj^j}`NNlBAiRg=wNuwXcLa!?k(U1X(X*1k-cPGG)OI&Z4>p
+z5_$~tu>|W?#DZ{kF$>WY4P2{Y9$79H&1*7Kp}gfspQdS4)K#g<VzH#kr&LuHBNh&B
+z=PD`eZkov8IA`1<xdOlrUN9#Q*$_BN<q&{pv98C|92z{Uu(gafjH1cWbq|+2w^OyH
+z`&h2d<xk${pIy1y@i%3Xbu#3oJ5yeM)b0<8I_F^$W}I)InW5i4vM*pzeF|X*#;>2d
+zYwy=z9hrH6HYln$bEyVJMQ7@8j;i`OO4n!dp{_9bTti_GhVUhMnsE<1=;RnO!G5x4
+zd*O~HD!VYWF2a3ucyR25)v&vdF+AOJHB0+^D|k96?L1G#d<}&?*u>+n&)s1|_JqW@
+z*4K@7_>ltCbRNgP8em<m_PYgB)0(P9^ge8?Mwnob#{ISJxBpwMz>gx%+pAHEl3qjM
+z=-cPeSHFU=1EZzoa(?fB!@iq4RuvW4v&=OXr=}Mq`4<CD{p?j#6ZaJbDr!pVJj%4D
+z%v{$s)aV*Z0w=Grv@hY;`aJ}^#@3nr)|<b#R(@-({F48AVbofA*t)dex^%ZTHvH~=
+zfW#gyE$^dNUpCyjo^8mP-c|G;K+Pkdl}M=;fw5w(!E=aD;>VKnqQQBbiaa8Df%BXA
+zIHx-{t%``LHwa!LphB3GRE;D8YIJ=8Vdwa7Jb!xU;>2dvcP20kj#WK3f&YOrI>qdI
+z^`gePNQ08%MvjjWDJrUJ;ben;m~1MWl+)$wZ9n4?mmFt#AJ$jPeAm=l=uW+;HNvFA
+p7#qX+5u6{x+0pEL1TT(e=OgHhX6MAIGfeFy{7trhp0Q!l{TD<}XAb}X
+
+literal 0
+HcmV?d00001
+
+diff --git a/agent/tools/__pycache__/robot.cpython-311.pyc b/agent/tools/__pycache__/robot.cpython-311.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..5f3cca24b934a96261265eeb398017d590675226
+GIT binary patch
+literal 1111
+zcmZ`&&ubGw6n?YWY&K0|YZ0N)!cv;bUK$7#L5e5}y=Vj#g<OVpXIrDYJMHYoA0dYx
+zdg!6|7DVt=k%E6q6v413!BcOMc<RabcGGCAzMXyZ=9?ey`}WPguT-W0?d0QJYnuUl
+zr@@)&S-^&C7#x6rCI}`pp9NY|V-)B7T%b2~1{$n`(04)Pk2HW|d^2n2h4BFFLZ|jn
+zO5cj56?vhslzbv%%auXkgd(zDv>Ypb>RFqzZn=KT3*(g&+HbR@<b<J&owy~#2#3XW
+zS-+L8a7P)^Zj_G=7jbw19yA%U)dXwiL`fLC$WfF<5&OKDLOzwGc%LW`sU)AWNsKJB
+zBGrkZytu8xL~qE@bH{RUisBpq8(vCNby*iUMwtn~!&$>-%0$4{5<T+#jdT#vM$0<A
+zQhO=Y^JvR)z1sS{I)8NMZq3<5$+Z~CM75O6%GT?|<h&KOV$M6WW3DS_7!@t5pxc4|
+z<@r5*zqE(X5CKREqwkvJqF7CEN8TCt8yFlw7oK6C**h%$dF!$x#E-{wRP-);18+6d
+zsWm!9@0I7aV^3VOwNzzdQhm7_2n5P_pqfE9(yoXw>2e+4|65mv(TZpp9qKa6`=zhu
+z{AY9i@bM?J`o*mF%xZsn>F{cAdWo93q^5Cc!`9Q>Y2{QA5k;Q|QOd0@l1ovFY=a1d
+zPT+B#OmQAa(e^1WbH3en{Lzd~y}CeKsm>oD&6EmI2BG8%_(nI;?Tnv(X?ExKKxg@d
+z0ZckW%U1{RAD5j@XEu;vfpa0<jNe8Z?;-M2RJ&v*yB+wS@IP*A#%K-~{APJ-u4U4$
+ts|B2(3PujPL5?xjht(de_F=I%*}lPYZ?X*xlOgT%?gwE%|1ptL_yr~s|3d%(
+
+literal 0
+HcmV?d00001
+
+diff --git a/agent/tools/base.py b/agent/tools/base.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..8a716337f220d85aa384d1b1039a26d83c28fae0
+--- /dev/null
++++ b/agent/tools/base.py
+@@ -0,0 +1,18 @@
++"""Base definitions for realtime agent tools."""
++from __future__ import annotations
++
++from dataclasses import dataclass
++from typing import Protocol
++
++
++class Tool(Protocol):
++    name: str
++
++    def __call__(self, *args, **kwargs):
++        ...
++
++
++@dataclass
++class ToolResult:
++    name: str
++    output: str
+diff --git a/agent/tools/detection.py b/agent/tools/detection.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..9422c61482438fc59bdefd28af5a5feffa883b94
+--- /dev/null
++++ b/agent/tools/detection.py
+@@ -0,0 +1,34 @@
++"""Lightweight detection tool with optional OpenCV dependency."""
++from __future__ import annotations
++
++from typing import List
++
++try:  # pragma: no cover - optional dependency guard
++    import cv2  # type: ignore
++except Exception:  # pragma: no cover
++    cv2 = None
++
++from memory.schemas import Tracklet
++
++
++class DetectionTool:
++    name = "detect"
++
++    def __init__(self) -> None:
++        pass
++
++    def __call__(self, image_path: str) -> List[Tracklet]:
++        if cv2 is None:
++            return [Tracklet(track_id="fallback", boxes=[(0, 0, 10, 10)], confidence=1.0)]
++        frame = cv2.imread(image_path)
++        if frame is None:
++            raise FileNotFoundError(image_path)
++        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
++        _, max_val, _, max_loc = cv2.minMaxLoc(gray)
++        h, w = gray.shape
++        size = max(int(0.05 * min(h, w)), 10)
++        x1 = max(max_loc[0] - size, 0)
++        y1 = max(max_loc[1] - size, 0)
++        x2 = min(max_loc[0] + size, w)
++        y2 = min(max_loc[1] + size, h)
++        return [Tracklet(track_id="brightest", boxes=[(x1, y1, x2, y2)], confidence=max_val / 255.0, label="highlight")]
+diff --git a/agent/tools/retrieval.py b/agent/tools/retrieval.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..a645c1e490be3f117f76143de805c540055d0a67
+--- /dev/null
++++ b/agent/tools/retrieval.py
+@@ -0,0 +1,17 @@
++"""Interfaces with the memory service for contextual lookup."""
++from __future__ import annotations
++
++from typing import List
++
++from memory.memory_service import MemoryService
++
++
++class RetrievalTool:
++    name = "retrieve"
++
++    def __init__(self, memory_service: MemoryService) -> None:
++        self.memory_service = memory_service
++
++    def __call__(self, query: str) -> List[str]:
++        results = self.memory_service.retrieve_by_text(query, top_k=3)
++        return [r.summary for r in results]
+diff --git a/agent/tools/robot.py b/agent/tools/robot.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec8493eeabc0a877fed2d17b7a699ff8577e353f
+--- /dev/null
++++ b/agent/tools/robot.py
+@@ -0,0 +1,15 @@
++"""Tool to send robot commands via the go2 client."""
++from __future__ import annotations
++
++from robot.go2_client import Go2Client
++
++
++class RobotTool:
++    name = "robot"
++
++    def __init__(self, client: Go2Client) -> None:
++        self.client = client
++
++    def __call__(self, command: str) -> str:
++        self.client.send_cmd(command)
++        return f"executed:{command}"
+diff --git a/memory/__init__.py b/memory/__init__.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/memory/__pycache__/__init__.cpython-311.pyc b/memory/__pycache__/__init__.cpython-311.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..eded37a5f0bfd6d519dda2bbcdede30d97e49a1c
+GIT binary patch
+literal 146
+zcmZ3^%ge<81Ul;_GePuY5CH>>P{wCAAY(d13PUi1CZpd<h9V{)|1(JPm#Thweo=OD
+zL1J>MzPrCse3*}~er{@Reo>`<e0*kJW=VX!UP0wA4x8Nkl+v73yCPPgE|9s!{6OLZ
+QGb1D82L>2X#0(Sz01=)Z$p8QV
+
+literal 0
+HcmV?d00001
+
+diff --git a/memory/__pycache__/graph_store.cpython-311.pyc b/memory/__pycache__/graph_store.cpython-311.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..b7cc394f6e405b9e47b2625e6acfc2626f47227b
+GIT binary patch
+literal 2417
+zcmaJ?&2JM&6rcU@W@0-r`DhEYX`NJRaZ5f(B-E;?lq!G(B$bHD!3eE3J40Al@0!`Q
+zP@)`6#eo9{R8>lkT$+L+RUCV%`Y+hX64pvcNImry6b@BReQ(z5c$2iV<KMh_^Je_!
+zH}B2-IxvtWQ2zPtm~%xV<S*<bB@+wE&JQ4L5Jt*`DNJ>hidt3`lr>kY=w)5Xx|^vO
+zWkbptx35CWw9;ShR|q#$a*;6O0bzZcDj{3&i_0c7TS<qMv(k=&U4PoHoMYJ~Qp&A;
+zy5v-<E-zZ_wq<kAUY%UF0?vweJpZ1{*$OYN2&;N)>Tg`Mq(nK(^Zd{X9p4ME%lJ*J
+z=7!9%L+JK1E3|Ca3WAav>GPnB^eavf+Fh4G08+3hJ5zuggp;xYM5y1x_PNH?GoY1{
+z)|GTAWx!!0qF1>q|31=!P(()H*M!X@DiXC3T4IHVizPjxrs-J~ZkkcnG%G%<xhUsN
+z^KQ*@J0k_t?AelOJ|jEm-R_C$d%n06RDqT0i{H(f*RCu~S9rx2tJ9JZGYEabr>d)>
+zAIv475PS|$@A+Qqh5F_C<@=Z0`cQqLzHon`ooG-mMv~bnjyearpCfjJX%F<W#)cS$
+zR%gR34{e5xut8`IRsfDhqwGaIvn6yeG6WB6!i)4p-{ZCd|CSUy2ly#F7eLq`4p}E=
+zGDgDADWM|NyK1rtD{OUFff-#pMwZAk1!>QCKI4JFS&{C-@kbeqB#ak5;O@-;=NH8&
+zj>8c-o)enp+Q^>MQ;Bj2Oo9&p>ZCn0`%r(BeKqsdAM?$bbFG<k*nJ3}q%i8|Ug(6Y
+zro#m0UzD}NP&muAkO#Yi7>U;*Tuv4NZrEL)!4SQaEG&bt0UX?hHZD)P`%E<0t}6~n
+zC)1N|`lamDG*^(uz>qi&HYH8G4^5N}c-Tpx$f#8zc{mJx2t%TXFb)u)v&CYEu7O%L
+z;372R&8{8o;Vd=s4$j2<0^(@?QT8PrdqKy3cAgG5>B$y7`I64PpmWbJHR;(FJ=;iX
+z9E~}cC-Mjb05&p|ls*t7TMUFWTkFcP#EKlwT-dq(&}>~<SJ$;oSZfP6D9iuxH3k-u
+zVO6W#V=~!FdQ4Q>*#MmdwmNhbI;13*!`ktKge7A~VP-H5(4p+{=@vcyl8(Qi<G-AE
+zdiwbnzh7%k%(o`yoAi8(o^K>oa<)5&*WC5wZn|OjhJ*o&O46=^utCC}u!3;w_WmP`
+zl$CwqmZoVhq%co}<Vl13ucYn;Qh?rcIk{WoV%7AxvvO<M7eR`XePbA<K@p%%UKK_j
+z&;N93WAVquCtp5YZjPR6jh<>2W?O~X2A!28EW&@j2gU-aEE#bOV=~G>785A#jZ-0y
+zPL9i9lM+UpOyC|%y=Nsk|1(^_PYj}M0pSS3M+l!Fln^Enh7sfyi?@w<HvyawQ~~PU
+zZ(CI}-zwYW08%CM4d@S`p=2&d{XPW!9GV{ru`}q$VksZ>nI`k?_<g!rgL@j@CxQ78
+z<!s+|xh>z>_$JMD-&VL=F_R)AT&+6Ziop01n3?fYBsZDf_%1yYKYw3~Ik3Z!3;qPy
+z))Yl)lgS2|Y?Fyby1phKH`29D#vAF{CS#4m>b61D+_tJIN4Cj9c!RpP2yZm7dvGka
+T%;y#0>>#{B-P=P3B$@vL(!LHx
+
+literal 0
+HcmV?d00001
+
+diff --git a/memory/__pycache__/memory_service.cpython-311.pyc b/memory/__pycache__/memory_service.cpython-311.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..c0bbf6bec8f2370cc54e17846aa755a622c6d289
+GIT binary patch
+literal 4138
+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
+
+literal 0
+HcmV?d00001
+
+diff --git a/memory/__pycache__/schemas.cpython-311.pyc b/memory/__pycache__/schemas.cpython-311.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..d9d23ac18fc065960a2c2a9fc756a6ead0ce907f
+GIT binary patch
+literal 3881
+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
+Ef7w^|qW}N^
+
+literal 0
+HcmV?d00001
+
+diff --git a/memory/__pycache__/vector_store.cpython-311.pyc b/memory/__pycache__/vector_store.cpython-311.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..530429b81e44bf9f4a14a83ea620999a5011acba
+GIT binary patch
+literal 3167
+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
+
+literal 0
+HcmV?d00001
+
+diff --git a/memory/graph_store.py b/memory/graph_store.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..4e7d7c6c1ca19210bc8d739b20e799fac242aa29
+--- /dev/null
++++ b/memory/graph_store.py
+@@ -0,0 +1,28 @@
++"""Simple adjacency-based knowledge graph."""
++from __future__ import annotations
++
++from collections import defaultdict
++from dataclasses import dataclass
++from typing import Dict, List
++
++
++@dataclass
++class Relation:
++    source: str
++    relation: str
++    target: str
++
++
++class GraphStore:
++    def __init__(self) -> None:
++        self.nodes: Dict[str, Dict[str, str]] = {}
++        self.edges: Dict[str, List[Relation]] = defaultdict(list)
++
++    def upsert_entity(self, entity_id: str, attributes: Dict[str, str]) -> None:
++        self.nodes.setdefault(entity_id, {}).update(attributes)
++
++    def upsert_relation(self, source: str, relation: str, target: str) -> None:
++        self.edges[source].append(Relation(source, relation, target))
++
++    def query_neighbors(self, entity_id: str) -> List[Relation]:
++        return list(self.edges.get(entity_id, []))
+diff --git a/memory/memory_service.py b/memory/memory_service.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..10de808197d41ff4a2f72fbe2ded716391e8e04b
+--- /dev/null
++++ b/memory/memory_service.py
+@@ -0,0 +1,50 @@
++"""Unified API for writing and querying long-term memory."""
++from __future__ import annotations
++
++import random
++from typing import List
++
++from memory.schemas import LongTermMemory, WorkingMemoryEntry
++from memory.vector_store import VectorStore
++from memory.graph_store import GraphStore
++
++
++class MemoryService:
++    def __init__(self) -> None:
++        self.vector_store = VectorStore()
++        self.graph_store = GraphStore()
++        self.working_memory: List[WorkingMemoryEntry] = []
++
++    def _embed(self, text: str) -> List[float]:
++        random.seed(hash(text) % 2 ** 32)
++        return [random.random() for _ in range(8)]
++
++    def memory_upsert(self, memory: LongTermMemory) -> None:
++        self.vector_store.upsert(memory.entity_id, memory.vector_embedding, memory.attributes)
++        self.graph_store.upsert_entity(memory.entity_id, memory.attributes)
++        for relation, targets in memory.relations.items():
++            for target in targets:
++                self.graph_store.upsert_relation(memory.entity_id, relation, target)
++
++    def append_working_memory(self, entry: WorkingMemoryEntry) -> None:
++        self.working_memory.append(entry)
++        embedding = self._embed(entry.summary)
++        self.vector_store.upsert(entry.entry_id, embedding, {"summary": entry.summary})
++
++    def retrieve_by_text(self, query: str, top_k: int = 3) -> List[WorkingMemoryEntry]:
++        embedding = self._embed(query)
++        results = self.vector_store.similarity_search(embedding, top_k)
++        entries = []
++        for _, payload in results:
++            summary = payload.get("summary") or str(payload)
++            entries.append(
++                WorkingMemoryEntry(
++                    entry_id=payload.get("entry_id", "vector"),
++                    event_ref=payload.get("event_ref", "unknown"),
++                    summary=summary,
++                    tool_calls=[],
++                    robot_action="",
++                    priority=0.0,
++                )
++            )
++        return entries
+diff --git a/memory/schemas.py b/memory/schemas.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..8703efb126b9a064db225df5225dbfe7a0e52763
+--- /dev/null
++++ b/memory/schemas.py
+@@ -0,0 +1,67 @@
++"""Core dataclasses shared across perception, agent, and memory modules."""
++from __future__ import annotations
++
++from dataclasses import dataclass, field
++from datetime import datetime
++from pathlib import Path
++from typing import Dict, List, Optional, Sequence, Tuple
++
++
++@dataclass
++class Tracklet:
++    """Represents a tracked object's bounding boxes across frames."""
++
++    track_id: str
++    boxes: List[Tuple[int, int, int, int]]  # x1, y1, x2, y2 per frame
++    confidence: float = 1.0
++    label: Optional[str] = None
++
++
++@dataclass
++class CompressedFrame:
++    """Lightweight frame representation after ROI selection/compression."""
++
++    frame_id: str
++    timestamp: datetime
++    montage_path: Path
++    roi_metadata: List[Dict[str, float]]
++
++
++@dataclass
++class EventClip:
++    """Metadata for a short window extracted from the realtime stream."""
++
++    clip_id: str
++    start_time: datetime
++    end_time: datetime
++    tracks: List[Tracklet]
++    keyframes: List[Path]
++    compressed_tokens: List[CompressedFrame] = field(default_factory=list)
++    event_type: str = "generic"
++    attributes: Dict[str, float] = field(default_factory=dict)
++
++
++@dataclass
++class WorkingMemoryEntry:
++    """Short-term memory entry consumed by the realtime agent."""
++
++    entry_id: str
++    event_ref: str
++    summary: str
++    tool_calls: List[str]
++    robot_action: str
++    priority: float
++    created_at: datetime = field(default_factory=datetime.utcnow)
++
++
++@dataclass
++class LongTermMemory:
++    """A single fact stored inside the long-term memory service."""
++
++    entity_id: str
++    entity_type: str
++    attributes: Dict[str, str]
++    relations: Dict[str, Sequence[str]]
++    vector_embedding: Sequence[float]
++    evidence_refs: List[str]
++    updated_at: datetime = field(default_factory=datetime.utcnow)
+diff --git a/memory/vector_store.py b/memory/vector_store.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..1be50b83b8424e5d6c7c407691dd02a383dd029a
+--- /dev/null
++++ b/memory/vector_store.py
+@@ -0,0 +1,42 @@
++"""Tiny in-memory vector store with cosine similarity."""
++from __future__ import annotations
++
++from dataclasses import dataclass
++from typing import List, Sequence, Tuple
++
++import numpy as np
++
++
++@dataclass
++class VectorRecord:
++    key: str
++    embedding: np.ndarray
++    payload: dict
++
++
++class VectorStore:
++    def __init__(self) -> None:
++        self._records: List[VectorRecord] = []
++
++    def upsert(self, key: str, embedding: Sequence[float], payload: dict) -> None:
++        vec = np.array(embedding, dtype=np.float32)
++        for record in self._records:
++            if record.key == key:
++                record.embedding = vec
++                record.payload = payload
++                return
++        self._records.append(VectorRecord(key=key, embedding=vec, payload=payload))
++
++    def similarity_search(self, embedding: Sequence[float], top_k: int = 3) -> List[Tuple[float, dict]]:
++        if not self._records:
++            return []
++        query = np.array(embedding, dtype=np.float32)
++        query = query / (np.linalg.norm(query) + 1e-8)
++        scores = []
++        for record in self._records:
++            vec = record.embedding
++            vec = vec / (np.linalg.norm(vec) + 1e-8)
++            score = float(np.dot(query, vec))
++            scores.append((score, record.payload))
++        scores.sort(key=lambda item: item[0], reverse=True)
++        return scores[:top_k]
+diff --git a/perception/__init__.py b/perception/__init__.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/perception/event_recorder.py b/perception/event_recorder.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..81013d2c364ffc6a8a1a95fdd022604ab3903247
+--- /dev/null
++++ b/perception/event_recorder.py
+@@ -0,0 +1,29 @@
++"""Persist event clips and metadata for offline use."""
++from __future__ import annotations
++
++import json
++from pathlib import Path
++from typing import Iterable
++
++import cv2
++
++from memory.schemas import EventClip
++
++
++def save_event_clip(frames: Iterable, clip: EventClip, output_dir: Path) -> Path:
++    output_dir.mkdir(parents=True, exist_ok=True)
++    clip_path = output_dir / f"{clip.clip_id}.mp4"
++    writer = None
++    for frame in frames:
++        if writer is None:
++            height, width, _ = frame.shape
++            writer = cv2.VideoWriter(
++                str(clip_path), cv2.VideoWriter_fourcc(*"mp4v"), 10, (width, height)
++            )
++        writer.write(frame)
++    if writer:
++        writer.release()
++    meta_path = output_dir / f"{clip.clip_id}.json"
++    with meta_path.open("w", encoding="utf-8") as f:
++        json.dump(clip.__dict__, f, default=str, ensure_ascii=False, indent=2)
++    return clip_path
+diff --git a/perception/token_compressor.py b/perception/token_compressor.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..bbc6a2941b79d9ef2260a0b1ba82fbff2d49f262
+--- /dev/null
++++ b/perception/token_compressor.py
+@@ -0,0 +1,79 @@
++"""Utilities to convert raw frames into lightweight compressed tokens."""
++from __future__ import annotations
++
++from datetime import datetime
++from pathlib import Path
++from typing import Iterable, List
++
++import cv2
++import numpy as np
++
++from memory.schemas import CompressedFrame, Tracklet
++
++
++class TokenCompressor:
++    """Naive ROI-based token compressor that stitches ROIs into a montage."""
++
++    def __init__(self, output_dir: Path, tile_size: int = 128) -> None:
++        self.output_dir = output_dir
++        self.tile_size = tile_size
++        output_dir.mkdir(parents=True, exist_ok=True)
++
++    def compress_frame(
++        self,
++        frame: np.ndarray,
++        tracks: Iterable[Tracklet],
++        frame_id: str,
++        timestamp: datetime,
++    ) -> CompressedFrame:
++        tiles: List[np.ndarray] = []
++        roi_metadata = []
++        h, w, _ = frame.shape
++        for track in tracks:
++            for (x1, y1, x2, y2) in track.boxes:
++                crop = frame[y1:y2, x1:x2]
++                if crop.size == 0:
++                    continue
++                crop = cv2.resize(crop, (self.tile_size, self.tile_size))
++                tiles.append(crop)
++                roi_metadata.append(
++                    {
++                        "track_id": track.track_id,
++                        "label": track.label or "unknown",
++                        "confidence": track.confidence,
++                        "bbox_norm": [x1 / w, y1 / h, x2 / w, y2 / h],
++                    }
++                )
++        if not tiles:
++            resized = cv2.resize(frame, (self.tile_size, self.tile_size))
++            tiles = [resized]
++            roi_metadata.append(
++                {
++                    "track_id": "scene",
++                    "label": "full",
++                    "confidence": 1.0,
++                    "bbox_norm": [0, 0, 1, 1],
++                }
++            )
++        montage = self._montage(tiles)
++        montage_path = self.output_dir / f"{frame_id}.jpg"
++        cv2.imwrite(str(montage_path), montage)
++        return CompressedFrame(
++            frame_id=frame_id,
++            timestamp=timestamp,
++            montage_path=montage_path,
++            roi_metadata=roi_metadata,
++        )
++
++    def _montage(self, tiles: List[np.ndarray]) -> np.ndarray:
++        columns = int(np.ceil(np.sqrt(len(tiles))))
++        rows = int(np.ceil(len(tiles) / columns))
++        canvas = np.zeros((rows * self.tile_size, columns * self.tile_size, 3), dtype=np.uint8)
++        for idx, tile in enumerate(tiles):
++            r = idx // columns
++            c = idx % columns
++            canvas[
++                r * self.tile_size : (r + 1) * self.tile_size,
++                c * self.tile_size : (c + 1) * self.tile_size,
++            ] = tile
++        return canvas
+diff --git a/perception/video_frontend_rt.py b/perception/video_frontend_rt.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..673ad8464fe023f0e9e6a706f17ba6e57b472857
+--- /dev/null
++++ b/perception/video_frontend_rt.py
+@@ -0,0 +1,152 @@
++"""Realtime video front-end with lightweight motion/YOLO placeholders."""
++from __future__ import annotations
++
++import json
++import queue
++import time
++from dataclasses import asdict
++from datetime import datetime, timedelta
++from pathlib import Path
++from typing import Iterable, Iterator, List, Optional
++
++import cv2
++import numpy as np
++
++from memory.schemas import CompressedFrame, EventClip, Tracklet
++from perception.token_compressor import TokenCompressor
++
++
++class MotionGate:
++    """Simplified optical-flow-like gate using frame differencing."""
++
++    def __init__(self, motion_threshold: float = 20.0) -> None:
++        self.motion_threshold = motion_threshold
++        self._last_gray: Optional[np.ndarray] = None
++
++    def is_motion(self, frame: np.ndarray) -> bool:
++        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
++        if self._last_gray is None:
++            self._last_gray = gray
++            return False
++        diff = cv2.absdiff(self._last_gray, gray)
++        self._last_gray = gray
++        score = float(np.mean(diff))
++        return score > self.motion_threshold
++
++
++class DummyDetector:
++    """Placeholder detector returning the brightest spot as a bbox."""
++
++    def detect(self, frame: np.ndarray) -> List[Tracklet]:
++        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
++        min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(gray)
++        h, w = gray.shape
++        size = max(int(0.05 * min(h, w)), 10)
++        x1 = max(max_loc[0] - size, 0)
++        y1 = max(max_loc[1] - size, 0)
++        x2 = min(max_loc[0] + size, w)
++        y2 = min(max_loc[1] + size, h)
++        return [Tracklet(track_id="brightest", boxes=[(x1, y1, x2, y2)], confidence=max_val / 255.0, label="highlight")]
++
++
++class VideoFrontendRT:
++    """Drives realtime ingestion, motion gating, and event batching."""
++
++    def __init__(
++        self,
++        source: str,
++        output_dir: Path,
++        token_compressor: Optional[TokenCompressor] = None,
++        event_length: float = 3.0,
++        cooldown: float = 1.0,
++    ) -> None:
++        self.source = source
++        self.output_dir = output_dir
++        self.token_compressor = token_compressor or TokenCompressor(output_dir / "compressed")
++        self.event_length = timedelta(seconds=event_length)
++        self.cooldown = timedelta(seconds=cooldown)
++        self.motion_gate = MotionGate()
++        self.detector = DummyDetector()
++        self._event_queue: "queue.Queue[EventClip]" = queue.Queue()
++
++    def run(self, max_events: Optional[int] = None) -> Iterator[EventClip]:
++        cap = cv2.VideoCapture(self.source)
++        if not cap.isOpened():
++            raise RuntimeError(f"Unable to open video source: {self.source}")
++        last_event_end = datetime.min
++        emitted = 0
++        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
++        frame_interval = 1.0 / fps
++        buffer: List[np.ndarray] = []
++        timestamps: List[datetime] = []
++        try:
++            while True:
++                ret, frame = cap.read()
++                if not ret:
++                    break
++                now = datetime.utcnow()
++                if self.motion_gate.is_motion(frame) and now - last_event_end > self.cooldown:
++                    buffer = [frame.copy()]
++                    timestamps = [now]
++                    last_event_end = now
++                elif buffer:
++                    buffer.append(frame.copy())
++                    timestamps.append(now)
++                    if now - buffer[0] >= self.event_length:
++                        clip = self._build_event(buffer, timestamps)
++                        self._event_queue.put(clip)
++                        emitted += 1
++                        buffer = []
++                        if max_events and emitted >= max_events:
++                            break
++                time.sleep(frame_interval / 2)
++        finally:
++            cap.release()
++        while not self._event_queue.empty():
++            yield self._event_queue.get()
++
++    def _build_event(self, frames: List[np.ndarray], timestamps: List[datetime]) -> EventClip:
++        clip_id = f"clip_{int(time.time() * 1000)}"
++        keyframe_path = self.output_dir / f"{clip_id}_keyframe.jpg"
++        keyframe_path.parent.mkdir(parents=True, exist_ok=True)
++        cv2.imwrite(str(keyframe_path), frames[len(frames) // 2])
++        tracks = []
++        compressed_tokens: List[CompressedFrame] = []
++        for idx, frame in enumerate(frames):
++            detections = self.detector.detect(frame)
++            tracks.extend(detections)
++            compressed = self.token_compressor.compress_frame(
++                frame, detections, f"{clip_id}_f{idx}", timestamps[idx]
++            )
++            compressed_tokens.append(compressed)
++        metadata = EventClip(
++            clip_id=clip_id,
++            start_time=timestamps[0],
++            end_time=timestamps[-1],
++            tracks=tracks,
++            keyframes=[keyframe_path],
++            compressed_tokens=compressed_tokens,
++            event_type="motion",
++        )
++        meta_path = self.output_dir / f"{clip_id}.json"
++        with meta_path.open("w", encoding="utf-8") as f:
++            json.dump(asdict(metadata), f, default=str, ensure_ascii=False, indent=2)
++        return metadata
++
++
++def stream_events(source: str, output_dir: str, max_events: int = 1) -> List[EventClip]:
++    frontend = VideoFrontendRT(source=source, output_dir=Path(output_dir))
++    return list(frontend.run(max_events=max_events))
++
++
++if __name__ == "__main__":
++    import argparse
++
++    parser = argparse.ArgumentParser(description="Run realtime video frontend")
++    parser.add_argument("--source", required=True, help="Video file or camera index")
++    parser.add_argument("--output", default="artifacts", help="Directory to store events")
++    parser.add_argument("--max-events", type=int, default=1)
++    args = parser.parse_args()
++
++    events = stream_events(args.source, args.output, args.max_events)
++    print(f"Generated {len(events)} events; metadata stored under {args.output}")
+diff --git a/requirements-qwen.txt b/requirements-qwen.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..59a9228bc5163c22b83d66e89ebca80c8a394659
+--- /dev/null
++++ b/requirements-qwen.txt
+@@ -0,0 +1,8 @@
++# Base runtime deps
++-r requirements.txt
++
++# Qwen2.5-VL 3B extras
++torch
++transformers
++modelscope
++qwen-vl-utils
+diff --git a/requirements.txt b/requirements.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..c8115ba60d12a4231326404eb158f1478b028d88
+--- /dev/null
++++ b/requirements.txt
+@@ -0,0 +1,3 @@
++opencv-python-headless
++numpy
++pytest
+diff --git a/robot/__init__.py b/robot/__init__.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/robot/__pycache__/__init__.cpython-311.pyc b/robot/__pycache__/__init__.cpython-311.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..df221d5241aca278c5d6ddc7b7956f73d3d02bef
+GIT binary patch
+literal 145
+zcmZ3^%ge<81Ul;_GePuY5CH>>P{wCAAY(d13PUi1CZpd<h9V{)|1(JPmx_LQeo=OD
+zL1J>MzPrCse3*}~eo=l>eu;j3d}dx|NqoFsLFF$Fo80`A(wtPgB37U#kg>)5K;i>4
+PBO~Jn1{hJq3={(Z<}w~t
+
+literal 0
+HcmV?d00001
+
+diff --git a/robot/__pycache__/go2_client.cpython-311.pyc b/robot/__pycache__/go2_client.cpython-311.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..e83989e6339776084e64a9254cdcfc92d54acc69
+GIT binary patch
+literal 1150
+zcmZuw&ubGw6rS1aZZ>U_YN24D%2H?`9+J{S1POw8=tUz~P{?K2?re1J{)n?1N=pts
+z^w2}^_2|V)DfqXfQn1WP@FaMM#8Xecx7%F}c6RdZ`!PH3``%1GRVs4?#?Q|+H>QMq
+zM<*L<YS3v1jAOz{k8sKrkNQeap=cMpg0J>eN))m|xOzaicA^k+2ETOlG_G%wMscsb
+z>G}iD?Yj;)H^Oz(4t?JWxM_Q?6U63@8^19l*B^RT9162<dES;~Z#RG7HVrE0tsn?v
+zD|W*m0=N1i+zMmZGF@+9S4&=n)S*)ojAP=E9tGwKpX2jfKhSywUgo6(V9hBotH=`2
+zd6KZ`%2H0@YH7BFIWoIp;7DCK@lXU(MbFN4LMgPNHl3~|bw_ki!H#C*1dOxHAtS=_
+z94DLPly)16z=n$=Ktqvg<aqtWiEwArysEc$La`kUEZb>qJYQ!opFV2|>_h8yxX#i>
+zHV3=XV9X8Nn6bUZTv{`W8L(G$2VkFE)>g)~_Q&A7-oB`}57ndUAv{ya5m~%GA6bZE
+zF(VV(o5*|!#xV$aiytK8LoO+c;Cn<*AbytT;NpN_QHB&qMzvD21_N&wyb5^YHo&!J
+zQN^?oIRR(3&;J#a#pZGKJpd47l#i-kjpZ-K^7~ik#_EN!I?krJ1xwPRYEo2SCqxMW
+z{{am(sVf#|qZ)QIuzZIxImehE@}Y-znXz|6%S$t20Y6#-I3;Nvq%HIeP-FBMU_XB*
+z3e_G=$PJ)Vt&WKsA>AD}?lyE;WQ>P)%B(+xYYEH*o{wBe?nN`d&FRfb2-P6}m*kbv
+xNi{tZcOij?6j=b10;TklbjGA}Nmj<Q^BcK8o}Ck2qd@q7_=U0GHzX1Ye*h(b27dqm
+
+literal 0
+HcmV?d00001
+
+diff --git a/robot/__pycache__/simulator.cpython-311.pyc b/robot/__pycache__/simulator.cpython-311.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..4f9a431309ae5564d50aedfd34c86db1f81807e6
+GIT binary patch
+literal 1708
+zcmbVM&2Jk;6rb6h{YdPML#WjhO0xnX)tA_<IH3xJs2UEfBN57B0j;(>YuC+wnAx>b
+zTR9jhNTrI@+)@c4^%Ouw{15yG>nI0nPLViq!c{o+#G75)twSRaGjHC$_vX#p_j~j4
+zqhZV=Xn+2Cp_NJq{VtSAQ*r^Hd<nunqR2uNQ_07HWJy@avM&e3B7tHlnNEB)&@2rj
+zk4R_@QDp~F^#I~Ng^{-d_&l8`$kM5{fhu~h@>$e1<5tk|og`wWA2pk;uxYwc5I7-?
+zO<-o6IElCVhge*}yx@dk1eR75#ubUrQ73U+--%<cG+Lfd!G+vx#fdxp83=N&;1deM
+zKJt)-0hV+dz*sVsJVNDbFaw&BX=JRanWhL$LZ0U7zo-WofWXL`HAgjAt!MrvYU~he
+zo-P2iMZWN9bSFwSCfJ&jC6K2dISI%2Iqq`puIEsI3~86B*Kj(1VmBNYiqY-O2^?R<
+z3Hyr6P#La`%fe-_ag}*VhlQNfqtJ7wg@)e{7=Rd`T!%dO(Kfm_`8Rqp&3tMCVH?k)
+z!eF6zGmFWVw$XijZyKLUJp&<EvR_!xhVYlq^gsVfe=_4g-XYinsh9h|u;lTTGyU^?
+zPW!84e~F6q|5^j8ZR79J57OyMh}9Ln&b3Cwwj4&s`#AcLlRJ*P$%*eZ60WdT^KQaP
+zoJ8%O-U&CuXe)fbLf8V7m#a>@?S+&TKw;wI!NDc5=Qmghlvq^KG@rj)-HO;|+;&{A
+zy0(7R{`}^xDidd@I=vvP?Jid!nBVQ4n>}8unKcXd8-(klp<dk8AC(@K9%}>LJkrfn
+zH;09#z1Cr2B`vHBi;E9#?B3XOzq=*A51<c?bC1<S<5Fr|`d_o!p|O%0{~_}A<Kp7(
+zCy&-2uBR7kPqu&o4T@KeidWJJod5__hXM*nY*Db+1X}`DDRAAkLnrWTo6p;J5Ydh=
+z<f3hV-EsVUCMz^A+4f5hhHdA2P!yrWI|thbcP!f_b`kWS5qnF_y(ySJVM2&wVEvc+
+zacQalQNJ$wH}&C+QeN(_rDQp$0a+fF-`KnT(|c*THYnGQ%C-K-DXHZ&Ahi)Ol&d3j
+z2Fvpi8PqFtT(fN&xjF1c2kt+>X5!@Y!t^2ZVkTaI9G{wW+wi<FRai1W?+9rM^0|I3
+zFW(33GE9i)A^sNFNX8fsQ8h)?A$mKVrDJqCeH9JS`E-^>Dv}B#>2(YM|H+;S+h2k`
+OlfiH2!YR)z&A$P={hl@e
+
+literal 0
+HcmV?d00001
+
+diff --git a/robot/go2_client.py b/robot/go2_client.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..963cc52a5530e305e85f2e4c9f692b4e248aae4f
+--- /dev/null
++++ b/robot/go2_client.py
+@@ -0,0 +1,12 @@
++"""Simplified Go2 command client with simulator fallback."""
++from __future__ import annotations
++
++from robot.simulator import RobotSimulator
++
++
++class Go2Client:
++    def __init__(self, simulator: RobotSimulator | None = None) -> None:
++        self.simulator = simulator or RobotSimulator()
++
++    def send_cmd(self, command: str) -> None:
++        self.simulator.apply(command)
+diff --git a/robot/simulator.py b/robot/simulator.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..23820c97f93fe225914248943b6354ffb221299c
+--- /dev/null
++++ b/robot/simulator.py
+@@ -0,0 +1,28 @@
++"""Toy simulator logging commands and state."""
++from __future__ import annotations
++
++from dataclasses import dataclass, field
++from typing import List
++
++
++@dataclass
++class RobotSimulator:
++    x: float = 0.0
++    y: float = 0.0
++    heading: float = 0.0
++    log: List[str] = field(default_factory=list)
++
++    def apply(self, command: str) -> None:
++        self.log.append(command)
++        if command == "forward":
++            self.y += 1.0
++        elif command == "back":
++            self.y -= 1.0
++        elif command == "left":
++            self.x -= 1.0
++        elif command == "right":
++            self.x += 1.0
++        elif command == "stop":
++            pass
++        else:
++            self.log.append(f"unknown:{command}")
+diff --git a/run_pipeline.py b/run_pipeline.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..ae701f7e15732d72577b2b83ce6bfa46e4d1d6ee
+--- /dev/null
++++ b/run_pipeline.py
+@@ -0,0 +1,34 @@
++"""Entry point wiring perception, realtime agent, and report generation."""
++from __future__ import annotations
++
++from pathlib import Path
++
++from agent.realtime_agent import RealtimeAgent
++from memory.memory_service import MemoryService
++from perception.video_frontend_rt import stream_events
++from ui_report.report_agent import ReportAgent
++
++
++def run_demo(video_source: str, output_dir: str, max_events: int = 1) -> Path:
++    output = Path(output_dir)
++    output.mkdir(parents=True, exist_ok=True)
++    memory = MemoryService()
++    agent = RealtimeAgent(memory)
++    events = stream_events(video_source, output_dir, max_events=max_events)
++    for event in events:
++        agent.handle_event(event)
++    report_path = output / "mission_report.md"
++    ReportAgent(memory).generate_summary(report_path)
++    return report_path
++
++
++if __name__ == "__main__":
++    import argparse
++
++    parser = argparse.ArgumentParser(description="Run full GO2 pipeline demo")
++    parser.add_argument("--source", required=True)
++    parser.add_argument("--output", default="artifacts")
++    parser.add_argument("--max-events", type=int, default=1)
++    args = parser.parse_args()
++    report = run_demo(args.source, args.output, args.max_events)
++    print(f"Report written to {report}")
+diff --git a/scripts/run_qwen_vl_demo.py b/scripts/run_qwen_vl_demo.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..a682b44283e7dc3838bc307d347c9d2de2cb145c
+--- /dev/null
++++ b/scripts/run_qwen_vl_demo.py
+@@ -0,0 +1,50 @@
++"""Demo script that runs the real Qwen2.5-VL 3B model on a local image."""
++from __future__ import annotations
++
++import argparse
++from pathlib import Path
++
++from agent.mllm_service.service import QwenVLService
++
++
++def parse_args() -> argparse.Namespace:
++    parser = argparse.ArgumentParser(description="Run Qwen2.5-VL 3B locally")
++    parser.add_argument("image", type=Path, help="Path to an input image, e.g. test.jpg")
++    parser.add_argument(
++        "--prompt",
++        default="你看到了什么?",
++        help="Text prompt to send to the model",
++    )
++    parser.add_argument(
++        "--model-repo",
++        default="Qwen/Qwen2.5-VL-3B-Instruct",
++        help="ModelScope repo path or a local directory with the weights",
++    )
++    parser.add_argument(
++        "--no-download",
++        action="store_true",
++        help="Assume model_repo already exists locally and skip ModelScope download",
++    )
++    return parser.parse_args()
++
++
++def main() -> None:
++    args = parse_args()
++    if not args.image.exists():
++        raise FileNotFoundError(f"Image {args.image} not found")
++    try:
++        service = QwenVLService(
++            model_repo=args.model_repo,
++            download_with_modelscope=not args.no_download,
++        )
++    except ImportError as exc:  # pragma: no cover - requires heavy deps
++        raise SystemExit(
++            "Qwen 依赖未安装，请先执行 pip install -r requirements-qwen.txt"
++        ) from exc
++    response = service.infer(args.prompt, [args.image])
++    print("--- Qwen2.5-VL 3B Response ---")
++    print(response["answer"])
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/__pycache__/conftest.cpython-311-pytest-8.4.2.pyc b/tests/__pycache__/conftest.cpython-311-pytest-8.4.2.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..d15c0c403749ff0eb01d69f5d6b80447ed73ce5d
+GIT binary patch
+literal 694
+zcmZ`!y=xRf6rb50cQ%(hO(S~XApud&B8QqLAfi}!g}S0*vCVS1o!};Wx68~VVVkg#
+z11(nwXkn4+R8sh_T;#xGD#0pUAXce-v*&~a@y&blzTf-3&$U_w0p0pmj|$Mgv}4Hm
+zYaIOs;{ys&h-2jAQd>Q{YhlzQ{y99&IKBfJE2cfycQLXMbJ@%gBeVxHrQLFu@r)jV
+zv1c5#I%~|(t{W5iRhU;})wA=MvwGf?Y+!!<w7+}7WKQc)<N9aL&;kS?Q-XW&i&C28
+zK!=_-u_Dhp^7Vnfq&cVD<@G3*QD3O){WJ?syn2vkk_oxc5rT0UCH)1?HhCnOnmGw6
+zYGM^=*5yHmD_dkj(G-@%(K5GTk8*=xC5l-P=nj#@8%!5))|Wz&=brZxnj}|5Hz^0u
+zz{;=aNFzSJ*4j+?nn*ic)_UaK4qiQe($cF$tDE#!N{nfC?B4Aq;d;#O@k`L8j}xEZ
+zJG3#z6NK{ry-Hrb3A#Kw%RlLCF5k7cw+353XyZF=?9;1b%{RW_F}<0SiS6Wfa=E=U
+vSSlXwv`6+8;0d9F_FM0bS3D?0AwDj?&vvqXGCwBsBg2O_A`PhJ7XjcO)WED&
+
+literal 0
+HcmV?d00001
+
+diff --git a/tests/__pycache__/test_agent.cpython-311-pytest-8.4.2.pyc b/tests/__pycache__/test_agent.cpython-311-pytest-8.4.2.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..9dd74eb34f6a25860dd2539f427cf1265e173c1f
+GIT binary patch
+literal 3218
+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
+
+literal 0
+HcmV?d00001
+
+diff --git a/tests/__pycache__/test_memory.cpython-311-pytest-8.4.2.pyc b/tests/__pycache__/test_memory.cpython-311-pytest-8.4.2.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..852b8a6b0d34e4a9810f9dd703d081a60e7a1204
+GIT binary patch
+literal 2174
+zcma)7&2Jnv6!+}Tet(dp2_*`mTcMT=kWErTQ=(Ad5amL{p%O@u&}g#uCKKjM_H3FB
+zvm!-B3K9oy?V*R9f>0~*kARd^sk*Y%6DK4NLE+RB&-Tt{CxBG%*nYp~=lATNpS?d-
+zDn$h4)nCT#H&Y1xE<juW%W`@Xy88$ttT|{^lYPofH&PmM_0^0fMp91J&8_C7oObeV
+zVYL9Veh;k{v3467nLmW96+`2dTg3Hg`!=Clc7uRo<O`pEWqa#NzvP9q-H>s6O&<C*
+z)YHeXp!+D)&IS)aeAI^>6bidu!5U8CG}hNOoWa@0xq~d&LRF=sMQA_XV62pVq#Zzn
+zNBt-o0?PrvXT~_6wCtp!6eGBRi?|dP&g?cbv7B7*7Gk4eB_2a)GZ)KID(RUf?F1vT
+zoVW8dT(Y$t*kvajUWly_N<@(dF2<sCGD;GCtKob{k5afi-gnf=M48P}3_ICKkFr~+
+zlZ$ffn?#IqY=bLNuBqXwuxzFdbYK>$Dv23qd(xBZ_#dmxOIc-;R``{NX~|9=58>e`
+z-{Y$A5?mFMo{|W-LfcwLhnj<$>0~j2q#s$~x=Y*{o@qFCFtc+BlaMq*f@>7&njeM^
+zsrg<l+#ofFG((<M23!|t{kLC5`ST+q%kxBB3)9BDK(;_ODQWT?Yq_pP+q@Y1zGF5l
+z$6>roeQ<1AjnMWzo)4()Q#)+$6wgBLR4v8`4Qp2>gZ7NUcp5sMqlC4bkWq0f;990^
+z&(L<Jh0UzNYPKiMuN$oRwa|f3`%tRp3|8;0q}Vai!rQE9=0tNn5$uKvcEhMpaige6
+z1wLj40r9YTM?C{3Fb3}fAEG3rHtg11Ynvh24te?Gplz<TY$vom#<PwOJ7&BH+K@2V
+zGUczCY{PFk80ZP8x$gLDmScLBOL)O#R+9)duYMwT5A-Zi>QjEfZ2Hu-LX&I<j^$Z`
+zI4TmD4@*v^vxe^m79~azSXVC>&&V^O!@{y8mZsdyDxfHy83gYQg7*i(H3gJ|`9bgj
+z6W6uYFE8Gj7Cf=QYLMyW&#sxDe|l?LY@f-tM_xT>^GlKxMJ8-PatUluzvW>70euG?
+zi<gP{@Ye03=hcbt{U7|@<>%!$y2BT{Bjeqn+3x7;KQ45~Cc49;CzV_!`xk=dZ_(^7
+zoeZH&`I&zCiGF$i%8@>KtWO^5liljrv+C6+)vNo_QFZRPI=8#rEsgB1sNZ)h_g3yg
+z6-dZ?^9l{hV(hLQ7g{05bGoIAhx*im`Tg043qn{po|uAuZ}AZNk`UGRRG&JIWu;Lj
+z`qYseQR91ygXqD+AOeR9s_7v2oeyfjQ9qWlADne=${;)i-jPw_`8b`acx3swsdBll
+zvIi2ePRSj(zmULvmAI)=M<>LbF?GcC-bweeQ{FFL?TxX<25~JW@0&dLpAmf*Ceyc}
+zd68dqecW=$O*#iq{PD3bp*cxwn${Jm@!!8gG=1*tqN&5=cap7W^%L~(Muz_fnL#tj
+
+literal 0
+HcmV?d00001
+
+diff --git a/tests/conftest.py b/tests/conftest.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a855d9fdb8debae0b082088580a4c41e499e33c
+--- /dev/null
++++ b/tests/conftest.py
+@@ -0,0 +1,6 @@
++import sys
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++if str(ROOT) not in sys.path:
++    sys.path.insert(0, str(ROOT))
+diff --git a/tests/test_agent.py b/tests/test_agent.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..341141883bf6b68b247ae9eba307b8da5254cef6
+--- /dev/null
++++ b/tests/test_agent.py
+@@ -0,0 +1,35 @@
++from datetime import datetime
++from pathlib import Path
++
++from agent.realtime_agent import RealtimeAgent
++from memory.memory_service import MemoryService
++from memory.schemas import CompressedFrame, EventClip, Tracklet
++
++
++def dummy_event(tmp_path: Path) -> EventClip:
++    frame_path = tmp_path / "frame.jpg"
++    frame_path.write_bytes(b"fake")
++    compressed = CompressedFrame(
++        frame_id="f0",
++        timestamp=datetime.utcnow(),
++        montage_path=frame_path,
++        roi_metadata=[],
++    )
++    now = datetime.utcnow()
++    return EventClip(
++        clip_id="clip0",
++        start_time=now,
++        end_time=now,
++        tracks=[Tracklet(track_id="t1", boxes=[(0, 0, 1, 1)])],
++        keyframes=[frame_path],
++        compressed_tokens=[compressed],
++        event_type="motion",
++    )
++
++
++def test_realtime_agent_handles_event(tmp_path):
++    event = dummy_event(tmp_path)
++    agent = RealtimeAgent(MemoryService())
++    result = agent.handle_event(event)
++    assert "summary" in result
++    assert result["action"] in {"left", "right", "forward", "stop"}
+diff --git a/tests/test_memory.py b/tests/test_memory.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..d4aa99c85188cb34b64d9ec409e9847d6a89a984
+--- /dev/null
++++ b/tests/test_memory.py
+@@ -0,0 +1,18 @@
++from memory.memory_service import MemoryService
++from memory.schemas import WorkingMemoryEntry
++
++
++def test_memory_retrieval_roundtrip():
++    service = MemoryService()
++    entry = WorkingMemoryEntry(
++        entry_id="mem0",
++        event_ref="clip0",
++        summary="detected red bottle on the left",
++        tool_calls=["detect"],
++        robot_action="left",
++        priority=0.9,
++    )
++    service.append_working_memory(entry)
++    results = service.retrieve_by_text("red bottle")
++    assert results
++    assert "red bottle" in results[0].summary
+diff --git a/ui_report/__init__.py b/ui_report/__init__.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/ui_report/report_agent.py b/ui_report/report_agent.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e48b38b213814ba0595d15a0f15d2f55aa62c4d3
+--- /dev/null
++++ b/ui_report/report_agent.py
+@@ -0,0 +1,20 @@
++"""Offline report generator using stored memories."""
++from __future__ import annotations
++
++from datetime import datetime
++from pathlib import Path
++from typing import List
++
++from memory.memory_service import MemoryService
++
++
++class ReportAgent:
++    def __init__(self, memory_service: MemoryService) -> None:
++        self.memory = memory_service
++
++    def generate_summary(self, output_path: Path) -> Path:
++        lines: List[str] = ["# GO2 Mission Report", f"Generated at {datetime.utcnow().isoformat()}\n"]
++        for entry in self.memory.working_memory:
++            lines.append(f"- [{entry.created_at.isoformat()}] {entry.summary} -> {entry.robot_action}")
++        output_path.write_text("\n".join(lines), encoding="utf-8")
++        return output_path
+ 
+EOF
+)

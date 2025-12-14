@@ -1,0 +1,32 @@
+# ===================================================
+# 核心深度学习框架 (需根据部署平台和CUDA版本精确匹配)
+# 注意：以下 PyTorch/Torchvision 版本是针对 Jetson Orin NX 的示例
+# 如果在 x86/CUDA 上运行，请自行修改版本。
+torch==2.8.0
+torchvision==0.23.0
+
+# ===================================================
+# VLM/Agent 核心依赖
+transformers==4.52.3             # Hugging Face 模型加载
+tokenizers==0.21.4               # Transformers 依赖
+huggingface-hub==0.36.0          # 用于模型下载
+safetensors==0.6.2               # 模型序列化
+
+# ===================================================
+# 模型优化与加速
+autoawq==0.2.9                   # AWQ 量化推理
+flash-attn==2.8.2                # 高效注意力机制加速
+# (如果您在 Jetson 上编译安装了 flash-attn，则此项可能需要注释或替换为兼容版本)
+
+# ===================================================
+# 视觉、数据处理及工具
+opencv-python-headless==4.10.0.84 # 图像/视频处理 (headless 适合无 GUI 的 Jetson)
+qwen-vl-utils==0.0.8             # Qwen 模型工具集
+numpy==1.26.4
+pandas==2.3.3
+pyyaml==6.0.3
+
+# ===================================================
+# 机器人通讯库 (Unitree Go2)
+# 机器狗底层控制依赖：请参考宇树官方文档宇树科技 文档中心，安装对应的 SDK 和通讯库。
+# https://support.unitree.com/home/zh/developer/Quick_start
